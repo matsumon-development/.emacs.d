@@ -456,12 +456,15 @@
 ;;   C-c C-i … クリップボードの画像をPNG保存し、そのパスを挿入(送信でclaudeが画像を読む)
 ;;   C-c C-k … 送信せず中止して閉じる
 ;;   q        … normalステートで中止して閉じる
+;;   p        … normalステートで、クリップボードに画像があればそのパスを添付(無ければ通常のペースト)
 (with-eval-after-load 'evil
   (evil-define-key '(normal insert) my/ai-compose-mode-map
     (kbd "C-c C-c") #'my/ai-agent-compose-send
     (kbd "C-c C-i") #'my/ai-compose-insert-image
     (kbd "C-c C-k") #'my/ai-agent-compose-abort)
-  (evil-define-key 'normal my/ai-compose-mode-map "q" #'my/ai-agent-compose-abort))
+  (evil-define-key 'normal my/ai-compose-mode-map
+    "q" #'my/ai-agent-compose-abort
+    "p" #'my/ai-compose-paste-dwim))
 
 ;;-----------------------------------------------------------
 ;; whisper (音声入力)

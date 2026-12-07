@@ -935,6 +935,24 @@ vtermバッファならそのvtermへ送る。"
         (push pbuf my/ai-compose--preview-buffers)))
     (message "画像を添付: %s" file)))
 
+;; org-mode の p(my/org-paste-dwim)と同じく、クリップボードに画像があるときだけ
+;; p を画像の添付にする。スクショを撮ってそのまま p で貼れるようにするのが目的で、
+;; テキストをコピーしているときは従来どおりのペーストに落ちる。
+(defun my/ai-compose-paste-dwim ()
+  "composeバッファで、クリップボードに画像があればそのパスを添付し、無ければ通常のペースト。
+レジスタ指定(\"ap のように)があるときは、そのレジスタを貼りたいので常に通常のペースト。"
+  (interactive)
+  (if (and (bound-and-true-p my/ai-compose-mode)
+           (not (bound-and-true-p evil-this-register))
+           (my/clipboard-image-p))
+      (progn
+        ;; evil の p はカーソル文字の「後ろ」に貼るので、それに合わせて1文字進めてから挿入する
+        (unless (eolp) (forward-char))
+        (my/ai-compose-insert-image))
+    ;; カウント(3p)やレジスタは evil 側の interactive 指定で読ませたいので
+    ;; 引数は渡さず call-interactively する。
+    (call-interactively #'evil-paste-after)))
+
 (defun my/ai-compose--insert-below-line (payload)
   "PAYLOADをカーソル行の下に挿入し、カーソルは元の位置に留める。
 選択を集めた後はその上に指示文を書くことが多いため、カーソル位置へ直接
