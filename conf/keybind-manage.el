@@ -353,7 +353,13 @@
 ;; leaderは「入口」だけに絞り、バッファに入ってからの送信・中断は
 ;; composeバッファと同じ C-c C-c / C-c C-k に揃える(下の gptel-mode-map)。
 (which-key-add-key-based-replacements "SPC a l" "gptel(LLM)")
-(bind-key "SPC a l l" 'gptel evil-normal-state-map)
+;; SPC a l l / SPC a l n はどちらも「開いているチャット + 最近の履歴10件」から選ぶ
+;; (本体は conf/ai-agent.el)。違いはRETだけ押したときの既定:
+;;   l … 最近使ったチャットへ戻る(候補に無い名前を打つと、その名前で新規作成)
+;;   n … 新しいチャットを別名で作る(並行して聞く用)
+(bind-key "SPC a l l" 'my/gptel-switch-session evil-normal-state-map)
+(bind-key "SPC a l n" 'my/gptel-new-session evil-normal-state-map)
+(which-key-add-key-based-replacements "SPC a l n" "new-chat-buffer")
 (bind-key "SPC a l m" 'gptel-menu evil-normal-state-map)
 (bind-key "SPC a l a" 'gptel-add evil-normal-state-map)
 (bind-key "SPC a l f" 'gptel-add-file evil-normal-state-map)
@@ -370,6 +376,8 @@
 (bind-key "SPC a l r" 'gptel-rewrite evil-visual-state-map)
 (bind-key "SPC a l s" 'gptel-send evil-visual-state-map)
 (bind-key "SPC a l a" 'gptel-add evil-visual-state-map)
+;; 選択範囲を最初のプロンプトにして新しいチャットバッファを開く
+(bind-key "SPC a l n" 'my/gptel-new-session evil-visual-state-map)
 (which-key-add-key-based-replacements "SPC a l r" "rewrite-region")
 ;; SPC a l w: whisperで入れた書き起こしを校正する(本体は conf/ai-agent.el)。
 ;; 素の rewrite(SPC a l r)と違い、指示を毎回打たずに済むよう専用コマンドにしている。
@@ -391,7 +399,8 @@
 (which-key-add-key-based-replacements "SPC a l s" "send-region")
 
 ;; gptelチャットバッファ内のキーバインド。
-;;   C-c C-c … 送信
+;;   C-c C-c … カーソルを最終行へ移してから送信(途中までしか送られない事故を防ぐ。
+;;             本体は conf/ai-agent.el の my/gptel-send-from-end)
 ;;   C-c C-k … 生成中のリクエストを中断
 ;; gptel本体は C-c RET を送信に割り当てているが、composeバッファ(C-c C-c=送信)と
 ;; 指を揃えたいので C-c C-c を主キーにする(本体の C-c RET もそのまま残る)。
@@ -401,7 +410,7 @@
 ;; 先になるため、evilのままで効く。ここでの追加束縛は不要。
 (with-eval-after-load 'gptel
   (evil-define-key '(normal insert) gptel-mode-map
-    (kbd "C-c C-c") #'gptel-send
+    (kbd "C-c C-c") #'my/gptel-send-from-end
     (kbd "C-c C-k") #'gptel-abort))
 
 ;;-----------------------------------------------------------

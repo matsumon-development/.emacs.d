@@ -1273,6 +1273,224 @@ psの出力に鍵が現れないようにする。
      "文脈から誤変換を直し、句読点と改行を整えてください。")))
 
 
+;; --- チャットバッファを並行して増やす -----------------------------------
+;; gptel コマンドは既定のバッファ名(*Claude* 等)を提案し、既にあればそこへ戻るだけ
+;; なので、別の話題を並行して聞きたいときは毎回名前を打ち直す必要がある。
+;; そこで、重複しない名前(*Claude*<2> 等)で新しいチャットバッファを作れるようにする。
+;; リクエストはバッファごとに独立しているので、複数のバッファで同時に送信・生成させてよい。
+;;
+;; あわせて、チャットを最近の N 件(my/gptel-history-max)だけファイルに残し、
+;; SPC a l l / SPC a l n の候補から開き直せるようにする。
+;;   - 保存先は .cache/gptel-chats/(git管理外)。応答を受け取るたびに保存する。
+;;     応答が1度も無いチャットは中身が無いので保存しない。
+;;   - ファイル保存時に gptel が system message・モデル等を org のプロパティへ
+;;     書き込む(gptel--save-state)ので、開き直すと設定ごと会話の続きができる。
+;;   - 自分で開いたorgファイルでgptel-modeを使った場合は対象外(勝手に保存しない)。
+
+(defvar my/gptel-history-directory
+  (expand-file-name ".cache/gptel-chats/" user-emacs-directory)
+  "gptelチャットの履歴を保存するディレクトリ。")
+
+(defvar my/gptel-history-max 10
+  "履歴として残すチャットの件数。これより古いものは保存のたびに消す。")
+
+(defun my/gptel--history-file-p (&optional file)
+  "FILE(省略時は訪問中のファイル)が履歴ディレクトリ内のファイルなら non-nil。"
+  (let ((file (or file buffer-file-name)))
+    (and file
+         (file-in-directory-p file my/gptel-history-directory))))
+
+(defun my/gptel--history-new-file ()
+  "履歴用の新しいファイル名を返す。同じ秒に作られても重ならないよう連番を付ける。"
+  (let* ((stem (expand-file-name (format-time-string "%Y%m%d-%H%M%S")
+                                 my/gptel-history-directory))
+         (file (concat stem ".org"))
+         (n 1))
+    (while (or (file-exists-p file) (find-buffer-visiting file))
+      (setq n (1+ n)
+            file (format "%s-%d.org" stem n)))
+    file))
+
+(defun my/gptel--history-save ()
+  "カレントバッファが履歴の対象なら保存する。
+バッファ名(*Claude*<2> 等)は変えずに、裏で履歴ファイルを訪問させる。"
+  (when (and (bound-and-true-p gptel-mode)
+             (derived-mode-p 'org-mode)
+             (or (null buffer-file-name) (my/gptel--history-file-p)))
+    (unless buffer-file-name
+      (let ((name (buffer-name))
+            ;; 訪問ファイルを付けたときにメジャーモードを選び直させない(gptel-modeが外れるため)
+            (change-major-mode-with-file-name nil))
+        (make-directory my/gptel-history-directory t)
+        (set-visited-file-name (my/gptel--history-new-file) t)
+        (rename-buffer name t))
+      (my/gptel--history-setup))
+    (when (buffer-modified-p)
+      (let ((inhibit-message t))
+        (save-buffer)))
+    (my/gptel--history-prune)))
+
+(defun my/gptel--history-setup ()
+  "履歴ファイルを訪問しているチャットバッファに、保存まわりの設定をする。"
+  ;; 履歴はそれ自体がバックアップなので、~ ファイルは作らない
+  (setq-local make-backup-files nil)
+  ;; Emacs終了時の「保存しますか?」を出さずに保存する
+  (setq-local buffer-save-without-query t)
+  ;; 応答後に追記した未送信の文面があっても、閉じるときに確認せず保存する。
+  ;; kill-buffer-query-functions は「変更があります。破棄しますか?」の確認より先に走る。
+  (add-hook 'kill-buffer-query-functions
+            (lambda () (my/gptel--history-save) t)
+            nil t))
+
+(defun my/gptel--history-files ()
+  "履歴ファイルを新しい順に返す。"
+  (when (file-directory-p my/gptel-history-directory)
+    (mapcar #'car
+            (sort (mapcar (lambda (f)
+                            (cons f (file-attribute-modification-time
+                                     (file-attributes f))))
+                          (directory-files my/gptel-history-directory t
+                                           "\\.org\\'"))
+                  (lambda (a b) (time-less-p (cdr b) (cdr a)))))))
+
+(defun my/gptel--history-prune ()
+  "履歴を新しい順に `my/gptel-history-max' 件だけ残し、古いものを消す。
+いま開いているバッファのファイルは、古くても消さない。"
+  (dolist (file (nthcdr my/gptel-history-max (my/gptel--history-files)))
+    (unless (find-buffer-visiting file)
+      (ignore-errors (delete-file file)))))
+
+(defun my/gptel--title (text)
+  "チャットの本文 TEXT から、一覧に出す見出し(最初のプロンプトの1行目)を取り出す。"
+  (or (seq-some
+       (lambda (line)
+         (let ((line (string-trim line)))
+           ;; プロパティドロワ・#+キーワード・空行は飛ばし、見出しの * は外す
+           (unless (or (string-empty-p line)
+                       (string-prefix-p ":" line)
+                       (string-prefix-p "#+" line))
+             (let ((title (string-trim (replace-regexp-in-string "\\`\\*+" "" line))))
+               (unless (string-empty-p title)
+                 (truncate-string-to-width title 50 nil nil "…"))))))
+       (split-string text "\n"))
+      "(空)"))
+
+(defun my/gptel--session-candidates ()
+  "開いているチャットバッファと履歴ファイルを、(表示名 . バッファ or ファイル) で返す。
+開いているもの(最近使った順)を先に、続けて閉じた履歴(新しい順)を並べる。"
+  (let* ((buffers (seq-filter (lambda (b) (buffer-local-value 'gptel-mode b))
+                              (buffer-list)))
+         (live (mapcar (lambda (b)
+                         (cons (format "● %-14s %s" (buffer-name b)
+                                       (with-current-buffer b
+                                         (my/gptel--title
+                                          (buffer-substring-no-properties
+                                           (point-min) (min (point-max) 4000)))))
+                               b))
+                       buffers))
+         (saved (delq nil
+                      (mapcar
+                       (lambda (file)
+                         (unless (find-buffer-visiting file)
+                           (cons (format "○ %s  %s"
+                                         (format-time-string
+                                          "%m/%d %H:%M"
+                                          (file-attribute-modification-time
+                                           (file-attributes file)))
+                                         (with-temp-buffer
+                                           (insert-file-contents file nil 0 4000)
+                                           (my/gptel--title (buffer-string))))
+                                 file)))
+                       (my/gptel--history-files)))))
+    (append live saved)))
+
+(defun my/gptel--read-session (prompt candidates &optional require-match)
+  "CANDIDATES の表示名を、並び順を保ったまま選ばせる。"
+  (let ((names (mapcar #'car candidates)))
+    (if (fboundp 'ivy-read)
+        ;; ivyは既定で候補を辞書順に並べ替えるため、:sort nil で最近使った順を保つ
+        (ivy-read prompt names :require-match require-match :sort nil
+                  :caller 'my/gptel--read-session)
+      (completing-read
+       prompt
+       (lambda (str pred action)
+         (if (eq action 'metadata)
+             '(metadata (display-sort-function . identity)
+                        (cycle-sort-function . identity))
+           (complete-with-action action names str pred)))
+       nil require-match))))
+
+(defun my/gptel--create-session (&optional name initial)
+  "新しいチャットバッファを NAME(省略時は重ならない既定名)で開く。"
+  (let* ((backend (default-value 'gptel-backend))
+         (base (format "*%s*" (if backend (gptel-backend-name backend) "gptel"))))
+    ;; 第4引数 t で、対話的に呼んだときと同じくウィンドウ表示まで gptel に任せる
+    (gptel (or name (generate-new-buffer-name base)) nil initial t)))
+
+(defun my/gptel--open-session (target)
+  "TARGET(バッファか履歴ファイル)をチャットとして表示する。"
+  (let ((buf (if (bufferp target)
+                 target
+               (with-current-buffer (find-file-noselect target)
+                 ;; ファイルを開いただけでは gptel-mode は付かない。付けると
+                 ;; ファイルに書かれたモデル・system message が復元される。
+                 (unless gptel-mode (gptel-mode 1))
+                 (my/gptel--history-setup)
+                 ;; バッファ名がファイル名(20261207-121000.org)のままだと他のチャットと
+                 ;; 見分けにくいので、新規作成時と同じ *Claude*<n> 形式にそろえる
+                 (rename-buffer (format "*%s*" (gptel-backend-name gptel-backend)) t)
+                 (goto-char (point-max))
+                 (current-buffer)))))
+    (select-window (display-buffer buf gptel-display-buffer-action))))
+
+(defun my/gptel-switch-session ()
+  "開いているチャット・最近の履歴から選んで開く。
+候補に無い名前を入力すると、その名前で新しいチャットを作る(gptel コマンドと同じ)。"
+  (interactive)
+  ;; gptelは遅延ロードなので、バックエンド名や表示設定を引く前に読み込んでおく
+  (require 'gptel)
+  (let* ((cands (my/gptel--session-candidates))
+         (choice (my/gptel--read-session "gptelチャット: " cands))
+         (target (cdr (assoc choice cands))))
+    (cond (target (my/gptel--open-session target))
+          ((string-empty-p choice) (my/gptel--create-session))
+          (t (my/gptel--create-session choice)))))
+
+(defun my/gptel-new-session ()
+  "新しいチャットを開く。候補の先頭が新規作成で、そのまま RET で作れる。
+開いているチャット・最近の履歴も候補に並べ、選べばそちらを開く。
+リージョンがあれば、新規作成時にその内容を最初のプロンプトとして入れる。"
+  (interactive)
+  (require 'gptel)
+  (let* ((initial (and (use-region-p)
+                       (buffer-substring (region-beginning) (region-end))))
+         (new "+ 新しいチャット")
+         (cands (cons (cons new nil) (my/gptel--session-candidates)))
+         (target (cdr (assoc (my/gptel--read-session "gptelチャット: " cands t)
+                             cands))))
+    (if target
+        (my/gptel--open-session target)
+      (my/gptel--create-session nil initial))))
+
+;; 応答を受け取るたびに履歴へ保存する。gptelは応答を書き込んだチャットバッファを
+;; カレントにしてこのフックを呼ぶ。
+(with-eval-after-load 'gptel
+  (add-hook 'gptel-post-response-functions
+            (lambda (&rest _) (my/gptel--history-save))))
+
+;; --- チャットバッファの送信は常に末尾から -------------------------------
+;; gptel-send はリージョンが無いと「バッファ先頭からカーソル位置まで」を送る仕様のため、
+;; 途中の行を見返したまま送信すると、そこから下が送られずに切れる事故が起きる。
+;; チャットでは末尾まで送りたいので、送信前にカーソルを最終行へ移す。
+;; リージョンがあるときは「選択範囲だけ送る」意図なので、移動せず gptel-send に任せる。
+(defun my/gptel-send-from-end ()
+  "カーソルをバッファ末尾へ移してから `gptel-send' する(リージョン選択時は移動しない)。"
+  (interactive)
+  (unless (use-region-p)
+    (goto-char (point-max)))
+  ;; C-u C-c C-c でメニューを出す等、prefix引数の扱いは gptel-send 側に任せる。
+  (call-interactively #'gptel-send))
+
 ;; --- やりたいことからコマンドを探す -------------------------------------
 ;; コマンド名もキーバインドもど忘れしたとき用。やりたいことを日本語で入力すると、
 ;; gptelに候補を挙げさせて一覧にする。
