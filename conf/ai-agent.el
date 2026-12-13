@@ -1334,6 +1334,8 @@ psの出力に鍵が現れないようにする。
   "履歴ファイルを訪問しているチャットバッファに、保存まわりの設定をする。"
   ;; 履歴はそれ自体がバックアップなので、~ ファイルは作らない
   (setq-local make-backup-files nil)
+  ;; 同時編集の検出は不要なので、ロックファイル(.#xxx.org)も作らない
+  (setq-local create-lockfiles nil)
   ;; Emacs終了時の「保存しますか?」を出さずに保存する
   (setq-local buffer-save-without-query t)
   ;; 応答後に追記した未送信の文面があっても、閉じるときに確認せず保存する。
@@ -1349,8 +1351,11 @@ psの出力に鍵が現れないようにする。
             (sort (mapcar (lambda (f)
                             (cons f (file-attribute-modification-time
                                      (file-attributes f))))
+                          ;; 先頭が . や # のもの(編集中に作られるロックファイル .#xxx.org や
+                          ;; 自動保存 #xxx.org#)は除く。ロックファイルは実体の無いリンクなので
+                          ;; 読もうとするとエラーになる。
                           (directory-files my/gptel-history-directory t
-                                           "\\.org\\'"))
+                                           "\\`[^.#][^/]*\\.org\\'"))
                   (lambda (a b) (time-less-p (cdr b) (cdr a)))))))
 
 (defun my/gptel--history-prune ()
@@ -1398,18 +1403,26 @@ psの出力に鍵が現れないようにする。
                                           (file-attribute-modification-time
                                            (file-attributes file)))
                                          (with-temp-buffer
-                                           (insert-file-contents file nil 0 4000)
+                                           ;; 一覧作成の途中で消えたファイル等があっても
+                                           ;; 候補全体が出せなくならないよう、読めなければ空扱い
+                                           (ignore-errors
+                                             (insert-file-contents file nil 0 4000))
                                            (my/gptel--title (buffer-string))))
                                  file)))
                        (my/gptel--history-files)))))
     (append live saved)))
 
-(defun my/gptel--read-session (prompt candidates &optional require-match)
-  "CANDIDATES の表示名を、並び順を保ったまま選ばせる。"
+(defconst my/gptel--new-session-label "+ 新しいチャット"
+  "チャット候補の先頭に置く、新規作成の項目の表示名。")
+
+(defun my/gptel--read-session (prompt candidates &optional require-match preselect)
+  "CANDIDATES の表示名を、並び順を保ったまま選ばせる。
+PRESELECT は最初にカーソルを置く候補の位置(0始まり。省略時は先頭)。"
   (let ((names (mapcar #'car candidates)))
     (if (fboundp 'ivy-read)
         ;; ivyは既定で候補を辞書順に並べ替えるため、:sort nil で最近使った順を保つ
         (ivy-read prompt names :require-match require-match :sort nil
+                  :preselect preselect
                   :caller 'my/gptel--read-session)
       (completing-read
        prompt
@@ -1418,7 +1431,7 @@ psの出力に鍵が現れないようにする。
              '(metadata (display-sort-function . identity)
                         (cycle-sort-function . identity))
            (complete-with-action action names str pred)))
-       nil require-match))))
+       nil require-match nil nil (and preselect (nth preselect names))))))
 
 (defun my/gptel--create-session (&optional name initial)
   "新しいチャットバッファを NAME(省略時は重ならない既定名)で開く。"
@@ -1445,15 +1458,22 @@ psの出力に鍵が現れないようにする。
 
 (defun my/gptel-switch-session ()
   "開いているチャット・最近の履歴から選んで開く。
+候補の先頭は新規作成で、名前を打たずに選ぶだけで新しいチャットを作れる。
+最初のカーソルは2番目(最近使ったチャット)に置くので、RETだけなら直前のチャットへ戻る。
 候補に無い名前を入力すると、その名前で新しいチャットを作る(gptel コマンドと同じ)。"
   (interactive)
   ;; gptelは遅延ロードなので、バックエンド名や表示設定を引く前に読み込んでおく
   (require 'gptel)
-  (let* ((cands (my/gptel--session-candidates))
-         (choice (my/gptel--read-session "gptelチャット: " cands))
+  (let* ((cands (cons (cons my/gptel--new-session-label nil)
+                      (my/gptel--session-candidates)))
+         ;; 既存のチャットが無ければ、新規作成(先頭)にカーソルを置く
+         (choice (my/gptel--read-session "gptelチャット: " cands nil
+                                         (if (cdr cands) 1 0)))
          (target (cdr (assoc choice cands))))
     (cond (target (my/gptel--open-session target))
-          ((string-empty-p choice) (my/gptel--create-session))
+          ;; 新規作成の項目を選んだ / 何も入力しなかった → 重ならない既定名で作る
+          ((or (string= choice my/gptel--new-session-label) (string-empty-p choice))
+           (my/gptel--create-session))
           (t (my/gptel--create-session choice)))))
 
 (defun my/gptel-new-session ()
@@ -1464,7 +1484,7 @@ psの出力に鍵が現れないようにする。
   (require 'gptel)
   (let* ((initial (and (use-region-p)
                        (buffer-substring (region-beginning) (region-end))))
-         (new "+ 新しいチャット")
+         (new my/gptel--new-session-label)
          (cands (cons (cons new nil) (my/gptel--session-candidates)))
          (target (cdr (assoc (my/gptel--read-session "gptelチャット: " cands t)
                              cands))))
