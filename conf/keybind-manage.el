@@ -302,6 +302,23 @@
   (with-eval-after-load 'org
     (evil-define-key 'normal org-mode-map "p" #'my/org-paste-dwim)))
 
+;; Typst(設定本体は conf/language.el)。SPC m を「書いている文書のプレビュー・書き出し」
+;; として Markdown/Org と揃え、typst-ts-mode-map 側に置いて他のモードの SPC m は変えない。
+;;   SPC m p … ライブプレビューの開始/停止(ブラウザに表示。Markdown の grip と同じ位置)
+;;   SPC m c … PDFへコンパイル(LaTeXに埋め込むならこれ。ベクターのまま読める)
+;;   SPC m s … SVGへ書き出し(Web等に貼る用。本体は conf/language.el)
+;;   SPC m i … PNGへ書き出し(i = image。ベクターを扱えない貼り先用)
+(with-eval-after-load 'evil
+  (with-eval-after-load 'typst-ts-mode
+    (evil-define-key 'normal typst-ts-mode-map
+      (kbd "SPC m p") #'typst-preview-mode
+      (kbd "SPC m c") #'typst-ts-compile
+      (kbd "SPC m s") #'my/typst-export-svg
+      (kbd "SPC m i") #'my/typst-export-png)))
+(which-key-add-major-mode-key-based-replacements 'typst-ts-mode
+  "SPC m p" "live-preview" "SPC m c" "compile-pdf"
+  "SPC m s" "export-svg" "SPC m i" "export-png")
+
 ;;-----------------------------------------------------------
 ;; vterm
 ;;-----------------------------------------------------------

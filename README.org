@@ -239,6 +239,7 @@ Emacs30標準の eglot で、プログラミング言語ごとに言語サーバ
 | Terraform      | terraform-ls               | ~brew install hashicorp/tap/terraform-ls~                                              |
 | Bicep          | Bicep.LangServer.dll       | ~brew install dotnet~ のあとEmacsで ~M-x bicep-install-langserver~                     |
 | CloudFormation | yaml-language-server       | ~npm install -g yaml-language-server~                                                  |
+| Typst          | tinymist                   | ~brew install typst tinymist~ (typst はコンパイラ本体)                                 |
 
 Go と Rust は導入先がPATHに載らないので、~.zshrc~ に下記を足しておく(前者は ~go install~ の
 出力先、後者は keg-only な rustup のshim置き場。どちらもEmacsからは exec-path-from-shell 経由で見える)。
@@ -281,7 +282,7 @@ CloudFormationは、テンプレートの中身(~AWSTemplateFormatVersion~)を ~
 cfn-lint はスキーマ検証では拾えないCFN固有の規則を見るので、両方を併用している。
 Goだけは従来どおり ~gofmt-before-save~ (goimports)に任せ、二重に整形が走らないよう apheleia の対象から外している。
 
-*** tree-sitter grammar (TypeScript/TSX/CSS)
+*** tree-sitter grammar (TypeScript/TSX/CSS/Bicep/Typst)
 
 ~.tsx~ / ~.jsx~ はJSXを含むため、~typescript-mode~ では字下げもハイライトも崩れる。
 Emacs29内蔵のtree-sitterモード(~tsx-ts-mode~ / ~typescript-ts-mode~)を使うが、grammarは各マシンでのビルドが必要。
@@ -291,6 +292,24 @@ Emacs29内蔵のtree-sitterモード(~tsx-ts-mode~ / ~typescript-ts-mode~)を使
 
 未導入の間は従来の ~typescript-mode~ で開くようにしてあるので、実行しなくても編集自体はできる
 (その場合はJSXの字下げが崩れる)。
+Typst(~typst-ts-mode~)はtree-sitter版しか無いので、grammar未導入の間は ~.typ~ をただのテキストとして開く。
+
+*** Typst / Fletcher (アーキテクチャ図)
+
+図は Typst の [[https://typst.app/universe/package/fletcher][Fletcher]] パッケージで描く。Fletcher は
+~#import "@preview/fletcher:0.6.0" as fletcher: diagram, node, edge~ と書けば初回コンパイル時に
+自動で取得・キャッシュされるので、別途の導入は不要(要るのは ~typst~ / ~tinymist~ と上のgrammarだけ)。
+
+| キー(.typ を開いた normal ステート) | 動作                                                                 |
+|-------------------------------------+----------------------------------------------------------------------|
+| ~SPC m p~                           | ライブプレビューの開始/停止(tinymist がブラウザに表示。打つたび反映) |
+| ~SPC m c~                           | PDF へコンパイル(ソースと同じ場所に出力)                             |
+| ~SPC m s~                           | SVG へ書き出し                                                       |
+| ~SPC m i~                           | PNG へ書き出し(300ppi。~my/typst-export-png-ppi~ で変更)             |
+
+図だけを書き出すときは、ページを図の大きさに合わせておく(~#set page(width: auto, height: auto, margin: 5mm)~)。
+LaTeX に埋め込むなら PDF(~SPC m c~)を使う。ベクターのまま ~\includegraphics{arch.pdf}~ で読める
+(SVG は LaTeX 側に svg パッケージと Inkscape が要り、PNG は拡大でぼやける)。
 
 ** Emacsビルドの切り替え (emacs-plus 30 ⇔ emacs-mac 29)
 

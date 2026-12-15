@@ -637,7 +637,11 @@ tsv-mode が `csv-field-quotes' を nil にするが、rainbow-csv は
     (css        "https://github.com/tree-sitter/tree-sitter-css")
     ;; bicep-ts-mode が想定するgrammarのバージョン(パッケージ側の宣言と同じ内容にして、
     ;; 遅延ロード時の add-to-list が重複エントリを作らないようにする)。
-    (bicep      "https://github.com/tree-sitter-grammars/tree-sitter-bicep" "v1.1.0"))
+    (bicep      "https://github.com/tree-sitter-grammars/tree-sitter-bicep" "v1.1.0")
+    ;; typst-ts-mode の作者が保守しているフォーク(パッケージ側の
+    ;; typst-ts-mc-install-grammar が取りに行くものと同じ)。本家 uben0 版より
+    ;; モードの想定に追随しているので、こちらを使う。
+    (typst      "https://github.com/Ziqi-Yang/tree-sitter-typst"))
   "`my/treesit-install-grammars' で取得するtree-sitterのgrammar一覧。")
 
 (defun my/treesit-install-grammars ()
@@ -709,6 +713,73 @@ Cコンパイラとgitが必要。実行後にEmacsを再起動すると各ts-mo
   (advice-remove 'treesit-ready-p #'my/treesit-ready-p--quiet))
 
 
+;;            Typst (アーキテクチャ図など。図は Fletcher パッケージで描く)
+;; 本体と言語サーバは Homebrew で入れる: brew install typst tinymist
+;;   - typst    … コンパイラ。#import "@preview/fletcher:x.y.z" と書けば、Fletcher 等の
+;;                パッケージは初回コンパイル時に自動で取得・キャッシュされる(別途の導入は不要)。
+;;   - tinymist … 言語サーバ(補完・ホバー・エラー表示・整形)兼ライブプレビューサーバ。
+;; モードは tree-sitter 版しか無いため grammar(typst)が要る。my/treesit-language-sources に
+;; 登録してあるので M-x my/treesit-install-grammars で入る。
+;; パッケージの autoload が .typ を typst-ts-mode に割り当てるが、grammar未導入だと
+;; 開いた途端にエラーになるので、下のtree-sitter節と同じく grammar の有無を見てから割り当て直す。
+;; PDFへの書き出しは typst-ts-compile(SPC m c)。PDFはソースと同じ場所に出る。
+(use-package typst-ts-mode
+  :straight t
+  :defer    t)
+
+;; ライブプレビュー。tinymist の preview サーバを立ててブラウザで表示し、
+;; 保存を待たずに打った内容がそのまま図に反映される。図のノード・矢印を少しずつ
+;; 動かして調整する作業は、コンパイル→PDFを開き直すより圧倒的に速い。
+;; ソースとプレビューの位置は相互に同期する(プレビュー側をクリックすると該当行へ飛ぶ)。
+(use-package typst-preview
+  :straight t
+  :commands (typst-preview-mode typst-preview-start typst-preview-stop)
+  :config
+  ;; ダークテーマでも図の配色はそのまま見たい(資料に貼るときの見た目で確認するため)
+  (setq typst-preview-invert-colors "never"))
+
+;; 図を画像として書き出す。LaTeXへ埋め込む用途ではPDF(SPC m c)が最適で
+;; (ベクターのまま \includegraphics で読める)、こちらはWebやスライド等に貼る用。
+;; 出力はソースと同じ場所・同じ名前で拡張子だけ変える(arch.typ → arch.svg)。
+;; typst-ts-compile と同じく compile 経由で走らせるので、エラーは *compilation* から
+;; 該当行へ飛べる。
+(defvar my/typst-export-png-ppi 300
+  "PNG書き出しの解像度。印刷物にも耐えるよう既定(144)より上げている。")
+
+(defun my/typst-export (format)
+  "開いている .typ を FORMAT(\"svg\" か \"png\")に書き出す。"
+  (unless (and buffer-file-name (string-suffix-p ".typ" buffer-file-name))
+    (user-error "Typstのファイルではありません"))
+  ;; 未保存の変更があると古い内容が書き出されるので、先に保存する
+  (when (buffer-modified-p) (save-buffer))
+  (let* ((src buffer-file-name)
+         (out (concat (file-name-sans-extension src) "." format)))
+    (compile (mapconcat #'identity
+                        (delq nil (list "typst" "compile"
+                                        (when (string= format "png")
+                                          (format "--ppi %d" my/typst-export-png-ppi))
+                                        (shell-quote-argument src)
+                                        (shell-quote-argument out)))
+                        " "))))
+
+(defun my/typst-export-svg ()
+  "開いている .typ を SVG に書き出す。"
+  (interactive)
+  (my/typst-export "svg"))
+
+(defun my/typst-export-png ()
+  "開いている .typ を PNG に書き出す(解像度は `my/typst-export-png-ppi')。"
+  (interactive)
+  (my/typst-export "png"))
+
+(when (and (fboundp 'treesit-available-p) (treesit-available-p))
+  (if (treesit-language-available-p 'typst)
+      (add-to-list 'auto-mode-alist '("\\.typ\\'" . typst-ts-mode))
+    ;; grammarが無ければ割り当てを外して、ただのテキストとして開けるようにする
+    (setq auto-mode-alist
+          (rassq-delete-all 'typst-ts-mode auto-mode-alist))))
+
+
 ;;            C#
 (use-package csharp-mode
   :straight t
@@ -767,6 +838,7 @@ Cコンパイラとgitが必要。実行後にEmacsを再起動すると各ts-mo
 ;;   Shell     : bash-language-server (npm install -g bash-language-server)
 ;;   CSS/SCSS  : vscode-css-language-server (npm install -g vscode-langservers-extracted)
 ;;   Terraform : terraform-ls  (brew install hashicorp/tap/terraform-ls)
+;;   Typst     : tinymist (brew install tinymist)
 ;;   Bicep     : M-x bicep-install-langserver で導入(dotnetランタイムが必要)。
 ;;               eglot-server-programs への登録はパッケージ側が行うので、ここでは書かない。
 (use-package eglot
@@ -783,7 +855,14 @@ Cコンパイラとgitが必要。実行後にEmacsを再起動すると各ts-mo
          (rust-mode          . eglot-ensure)
          (sh-mode            . eglot-ensure)
          (terraform-mode     . eglot-ensure)
-         (bicep-ts-mode      . eglot-ensure)))
+         (bicep-ts-mode      . eglot-ensure)
+         (typst-ts-mode      . eglot-ensure)))
+
+;; Emacs 29 同梱のeglotは tinymist を知らないので登録する。
+;; (typst-ts-mode 付属の typst-ts-lsp は tinymist を自前で落とす仕組みで、Homebrew版を
+;;  使う本設定では不要)
+(with-eval-after-load 'eglot
+  (add-to-list 'eglot-server-programs '(typst-ts-mode . ("tinymist"))))
 
 ;; lsp-mode/lsp-pyrightはeglotとの比較用に残しているが、自動起動フックは外している。
 ;; 試したい場合はバッファ内で (require 'lsp-pyright) や M-x lsp-deferred を手動実行する。
