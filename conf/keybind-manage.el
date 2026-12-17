@@ -17,6 +17,14 @@
 (bind-key "SPC f c" 'copy-file evil-normal-state-map)
 
 
+;;取り消し
+;; emacs-mac は Command キーを Meta として扱うため、macOSの癖で Cmd+Z(=M-z)を押すと
+;; 既定の zap-to-char(次に打った文字まで一気に削除)の入力待ちになり、事故の元になる。
+;; zap-to-char は使っていないので、Cmd+Z をmacOSと同じ「取り消し」にする。
+;; evil-undo-system は未設定(Emacs標準のundo)なので、normal の u と同じ動きになる。
+(global-set-key (kbd "M-z") #'undo)
+
+
 ;;終了
 (bind-key "SPC q R" 'restart-emacs evil-normal-state-map)
 (bind-key "SPC q q" 'kill-emacs evil-normal-state-map)
